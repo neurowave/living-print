@@ -16,7 +16,7 @@ import { Shoe } from "./shoe";
 import { Entry } from "./entry";
 import { Micro, nodePoint } from "./micro";
 import { view, point, hit } from "./surfaces";
-import { texture, makePipeline } from "./gpu_helpers";
+import { texture, makePipeline,bgl} from "./gpu_helpers";
 import { Config, Hit, clamp, xy, translate, scale, floats } from "./support";
 
 const palettes:i32[][]=[[55,20,114,255,91,53,250,186,203],[55,20,114,255,102,60,248,196,214],[55,20,114,194,249,42,255,251,219],[99,22,98,255,124,160,255,216,224],[36,22,65,245,205,52,253,250,237],[248,240,223,255,100,69,40,35,51]];
@@ -50,9 +50,12 @@ export class Main extends Layout {
     hoverPos:Hit?=null;pressPoint:Vector=Vector();last:Vector=Vector();microPress:string="";slider:string="";
     capture:bool=false;flexing:bool=false;dragging:bool=false;moved:bool=false;pullStart:f64=0;
 
-    override init(context:Context):bool {
-        this.context=context;let vm=context.viewModel();if(vm==null || this.ready)return true;
-        this.vm=new Config(vm);this.gpu=context.gpuCanvas(1600,900)!;
+    // web runtimes may bind the view model or the GPU canvas after init runs, so setup retries from advance
+    override init(context:Context):bool {this.context=context;this.setup();return true;}
+    setup():void {
+        let context=this.context!;let vm=context.viewModel();if(vm==null || this.ready)return;
+        let gpu=context.gpuCanvas(1600,900);if(gpu==null)return;
+        this.vm=new Config(vm);this.gpu=gpu;
         this.patternCanvas=context.canvas(1536,1536)!;this.markCanvas=context.canvas(1024,256)!;this.letterCanvas=context.canvas(1024,96)!;
         let sources:Artboard[]=[this.waves!,this.checker!,this.orbit!,this.stripes!];
         for(let i=0;i<sources.length;i++){let a=sources[i].instance(vm);a.advance(0);this.patterns.push(a);}
@@ -64,8 +67,8 @@ export class Main extends Layout {
         this.shoe=new Shoe(context,this.patternCanvas!,this.markCanvas!,stage);this.entry=new Entry(this.vm!.s("mark"));this.micro=new Micro(art);
         this.studioPipeline=makePipeline(context.shader("studio")!,false,false,[],<TextureFormat>this.gpu!.format,true);
         this.studioUbo=new GPUBuffer(BufferUsage.uniform,32);
-        this.studioBg=new GPUBindGroup(this.studioPipeline!.getBindGroupLayout(0),[new GPUBindGroupUBO(0,this.studioUbo!)]);
-        this.ready=true;return true;
+        this.studioBg=new GPUBindGroup(bgl(this.studioPipeline!,0),[new GPUBindGroupUBO(0,this.studioUbo!)]);
+        this.ready=true;
     }
     override resize(w:f64,h:f64,dpr:f64):void {this.w=Math.max(1,w);this.h=Math.max(1,h);this.dpr=Math.max(1,dpr);this.dirty=true;this.layoutDirty=true;}
     sync():void {
@@ -95,7 +98,7 @@ export class Main extends Layout {
         vm.n("markSize").value=Math.min(56,440/Math.max(1,vm.s("mark").value.length*1.05));vm.s("patternLabel").value=patternNames[this.pattern];
     }
     override advance(dt:f64):bool {
-        if(!this.ready)return true;
+        if(!this.ready){this.setup();if(!this.ready)return true;}
         let vm=this.vm!,sheet=this.sheet!,art=sheet.art!,entry=this.entry!;
         if(this.layoutDirty){
             this.compact=this.w/this.h<1.12;sheet.w=this.compact?470:620;sheet.h=this.compact?748:980;art.width=sheet.w;art.height=sheet.h;

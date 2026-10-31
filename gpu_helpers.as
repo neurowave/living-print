@@ -1,4 +1,4 @@
-import { GPUTexture, GPUTextureDesc, GPUPipeline, GPUPipelineDesc, GPUShaderModule, GPUDepthStencilDesc, GPUColorTargetDesc, GPUBlendState, GPUVertexBufferLayout, GPUSampler } from "rive/gpu";
+import { GPUBindGroupLayout, GPUTexture, GPUTextureDesc, GPUPipeline, GPUPipelineDesc, GPUShaderModule, GPUDepthStencilDesc, GPUColorTargetDesc, GPUBlendState, GPUVertexBufferLayout, GPUSampler } from "rive/gpu";
 import { TextureFormat, CompareFunction, BlendFactor, Filter, WrapMode } from "rive/gpu_enums";
 
 export function texture(w: u32, h: u32, format: TextureFormat, samples: u32=1): GPUTexture {
@@ -7,6 +7,7 @@ export function texture(w: u32, h: u32, format: TextureFormat, samples: u32=1): 
 }
 export function sampler(repeat: bool=false, compare: bool=false): GPUSampler {
     let wrap=repeat ? WrapMode.repeat : WrapMode.clampToEdge;
+    // anisotropy needs linear min/mag/mipmap filters; the web runtime rejects nearest mipmaps (native allows it)
     return new GPUSampler(Filter.linear,Filter.linear,Filter.linear,wrap,wrap,
         compare ? CompareFunction.lessEqual : CompareFunction.none,compare ? 1 : 8);
 }
@@ -26,5 +27,18 @@ export function makePipeline(shader: GPUShaderModule, shadow: bool=false, blend:
         if (blend) { let b=new GPUBlendState(); b.dstColor=BlendFactor.oneMinusSrcAlpha; b.dstAlpha=BlendFactor.oneMinusSrcAlpha; color.blend=b; }
         d.colorTargets=[color];
     }
-    return new GPUPipeline(d);
+    // whole-module layouts: shadow and color pipelines of one module take the same bind groups
+    let l0=GPUBindGroupLayout.fromShader(shader,0),l1=GPUBindGroupLayout.fromShader(shader,1);
+    d.bindGroupLayouts=[l0,l1];
+    let p=new GPUPipeline(d);pipes.push(p);pipeLayouts.push([l0,l1]);
+    return p;
+}
+
+const pipes:GPUPipeline[]=[];
+const pipeLayouts:Array<Array<GPUBindGroupLayout?>>=[];
+
+// the layout makePipeline gave `p` for @group(g)
+export function bgl(p:GPUPipeline,g:i32):GPUBindGroupLayout {
+    for(let i=0;i<pipes.length;i++){if(pipes[i]==p){let l=pipeLayouts[i][g];if(l!=null)return l;}}
+    return p.getBindGroupLayout(<u32>g);
 }

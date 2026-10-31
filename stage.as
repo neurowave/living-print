@@ -5,7 +5,7 @@ import { Mat4 } from "rive/mat4";
 import { Vector } from "rive/vector";
 import { GPUBuffer, GPUBindGroup, GPUBindGroupUBO, GPUBindGroupTexture, GPUBindGroupSampler, GPUTexture, GPUTextureView, GPUTextureViewDesc, GPUSampler, GPUPipeline, GPURenderPass } from "rive/gpu";
 import { BufferUsage, TextureFormat, TextureAspect } from "rive/gpu_enums";
-import { texture, sampler, makePipeline } from "./gpu_helpers";
+import { texture, sampler, makePipeline,bgl} from "./gpu_helpers";
 import { Surface } from "./surfaces";
 import { xyz, floats } from "./support";
 
@@ -28,15 +28,16 @@ class Environment {
         let ubos=[new GPUBindGroupUBO(0,this.ubo)];
         let textures=[new GPUBindGroupTexture(1,stage.lettering.image.view()!)];
         let samplers=[new GPUBindGroupSampler(2,stage.sampler)];
-        this.bg=new GPUBindGroup(stage.environment.getBindGroupLayout(0),ubos,textures,samplers);
-        this.shadowBg=new GPUBindGroup(stage.environmentShadow.getBindGroupLayout(0),ubos,textures,samplers);
+        this.bg=new GPUBindGroup(bgl(stage.environment,0),ubos,textures,samplers);
+        this.shadowBg=new GPUBindGroup(bgl(stage.environmentShadow,0),ubos,textures,samplers);
     }
 }
 export class Stage {
     pattern:Canvas; lettering:Canvas;
     shadow:GPUTexture; shadowView:GPUTextureView;
-    // 1x1 depth stand-in for the shoe's shadow pass, which can't read the shadow map it writes.
-    standIn:GPUTexture; standInView:GPUTextureView;
+    // the shadow pass writes shadowView, so its pipelines get a 1x1 stand-in for every shadow-map binding
+    // (the web runtime requires every group the module declares, and a pass cannot read what it writes)
+    dummy:GPUTexture; dummyView:GPUTextureView; panelShadowLight:GPUBindGroup; environmentShadowLight:GPUBindGroup;
     compare:GPUSampler=sampler(false,true); sampler:GPUSampler=sampler();
     panel:GPUPipeline; panelShadow:GPUPipeline; environment:GPUPipeline; environmentShadow:GPUPipeline;
     panelLight:GPUBindGroup; environmentLight:GPUBindGroup;
@@ -46,14 +47,17 @@ export class Stage {
         this.pattern=pattern; this.lettering=lettering;
         this.shadow=texture(4096,4096,TextureFormat.depth32float);
         let desc=new GPUTextureViewDesc();desc.aspect=TextureAspect.depthOnly;this.shadowView=this.shadow.view(desc);
-        this.standIn=texture(1,1,TextureFormat.depth32float);this.standInView=this.standIn.view(desc);
         let shader=context.shader("panel")!,env=context.shader("environment")!;
         this.panel=makePipeline(shader,false,true);this.panelShadow=makePipeline(shader,true);
         this.environment=makePipeline(env);this.environmentShadow=makePipeline(env,true);
+        this.dummy=texture(1,1,TextureFormat.depth32float);let dd=new GPUTextureViewDesc();dd.aspect=TextureAspect.depthOnly;this.dummyView=this.dummy.view(dd);
+        let stand=[new GPUBindGroupTexture(0,this.dummyView),new GPUBindGroupTexture(2,this.dummyView)];
+        this.panelShadowLight=new GPUBindGroup(bgl(this.panelShadow,1),[],stand,[new GPUBindGroupSampler(1,this.compare)]);
+        this.environmentShadowLight=new GPUBindGroup(bgl(this.environmentShadow,1),[],stand,[new GPUBindGroupSampler(1,this.compare)]);
         let textures=[new GPUBindGroupTexture(0,this.shadowView),new GPUBindGroupTexture(2,this.shadowView)];
         let samplers=[new GPUBindGroupSampler(1,this.compare)];
-        this.panelLight=new GPUBindGroup(this.panel.getBindGroupLayout(1),[],textures,samplers);
-        this.environmentLight=new GPUBindGroup(this.environment.getBindGroupLayout(1),[],textures,samplers);
+        this.panelLight=new GPUBindGroup(bgl(this.panel,1),[],textures,samplers);
+        this.environmentLight=new GPUBindGroup(bgl(this.environment,1),[],textures,samplers);
         this.floor=new Environment(this,0);this.plinth=new Environment(this,1);
     }
     bind(p:Sheet):void {
@@ -62,8 +66,8 @@ export class Stage {
         let ubos=[new GPUBindGroupUBO(0,p.ubo)];
         let textures=[new GPUBindGroupTexture(1,p.canvas.image.view()!),new GPUBindGroupTexture(2,this.pattern.image.view()!)];
         let samplers=[new GPUBindGroupSampler(3,this.sampler)];
-        p.bg=new GPUBindGroup(this.panel.getBindGroupLayout(0),ubos,textures,samplers);
-        p.shadowBg=new GPUBindGroup(this.panelShadow.getBindGroupLayout(0),ubos,textures,samplers);
+        p.bg=new GPUBindGroup(bgl(this.panel,0),ubos,textures,samplers);
+        p.shadowBg=new GPUBindGroup(bgl(this.panelShadow,0),ubos,textures,samplers);
     }
     sheet(art:Artboard?,canvas:Canvas,w:f64,h:f64,kind:i32):Sheet {
         let p=new Sheet(art,canvas,w,h,kind);this.bind(p);return p;
@@ -82,8 +86,8 @@ export class Stage {
             floats(p.buf,128,[eye.x,eye.y,eye.z,eye.length(),cx,top,cz,rx,rz,64*unit,p.kind,0,-290*unit,w,h,0]);p.ubo.update(0,p.buf);
         }
     }
-    shadowSurface(p:Sheet,pass:GPURenderPass):void {pass.setPipeline(this.panelShadow);pass.setBindGroup(0,p.shadowBg!);pass.draw(128*192*6);}
-    shadowPlinth(pass:GPURenderPass):void {pass.setPipeline(this.environmentShadow);pass.setBindGroup(0,this.plinth.shadowBg);pass.draw(128*33);}
+    shadowSurface(p:Sheet,pass:GPURenderPass):void {pass.setPipeline(this.panelShadow);pass.setBindGroup(0,p.shadowBg!);pass.setBindGroup(1,this.panelShadowLight);pass.draw(128*192*6);}
+    shadowPlinth(pass:GPURenderPass):void {pass.setPipeline(this.environmentShadow);pass.setBindGroup(0,this.plinth.shadowBg);pass.setBindGroup(1,this.environmentShadowLight);pass.draw(128*33);}
     drawSurface(p:Sheet,pass:GPURenderPass):void {pass.setPipeline(this.panel);pass.setBindGroup(0,p.bg!);pass.setBindGroup(1,this.panelLight);pass.draw(128*192*6);}
     drawEnvironment(pass:GPURenderPass):void {
         pass.setPipeline(this.environment);pass.setBindGroup(1,this.environmentLight);
